@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- © 2026 品居 版權所有。未經書面同意,不得複製、改作或散布本程式。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -36,7 +37,7 @@
     var ops = {
       hello: async function () {
         var can = !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-        return { can: can, saved: !!saved(), faces: { T: !!faces().T, O: !!faces().O }, share: true, camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) };
+        return { can: can, saved: !!saved(), faces: { T: !!faces().T, O: !!faces().O }, share: true, visit: (location.hash.match(/^#visit=([\w-]{20,80})$/) || [])[1] || '', camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) };
       },
       register: async function (w) {
         var name = w && w.name ? '品居 ' + w.name : '品居管理員';
@@ -104,6 +105,7 @@
         }).catch(function () { if (gone) return; end(); done({ ok: false }); });
       });
     };
+    window.addEventListener('hashchange', function () { location.reload(); }); // 換成參觀連結時重新載入
     window.addEventListener('message', function (e) {
       var m = e.data;
       if (!/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(e.origin) || !m || m.pj !== 1 || !Object.prototype.hasOwnProperty.call(ops, m.op)) return;
