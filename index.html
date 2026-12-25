@@ -16,6 +16,8 @@
 #cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #box{position:absolute;left:6%;right:6%;top:36%;aspect-ratio:3.2;border:3px solid #ffd23f;border-radius:12px;box-shadow:0 0 0 200vmax #0009}
 #cam p{position:absolute;left:16px;right:16px;margin:0;text-align:center;text-shadow:0 1px 4px #000}
+#box{transition:border-color .2s}#cam.ok #box{border-color:#35d07f;border-width:5px}
+#num{position:absolute;left:0;right:0;top:calc(36% + 34vw);text-align:center;font-size:96px;font-weight:800;line-height:1;color:#35d07f;text-shadow:0 2px 12px #000}
 #tip{bottom:calc(64% + 16px);font-size:19px;font-weight:700}
 #msg{top:calc(36% + 34vw)}
 #bar{position:absolute;left:0;right:0;bottom:0;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:16px 16px calc(28px + env(safe-area-inset-bottom))}
@@ -71,11 +73,49 @@
         return { ok: true, x: { id: s.id, device: s.device, client: out(c.response.clientDataJSON), auth: out(c.response.authenticatorData), sig: out(c.response.signature) } };
       }
     };
+    // 判斷框裡是不是有一排清楚的淺色數字(深色底)。隔著玻璃、反光、偏暗也要認得,所以全部用相對值
+    function digits(g, W, H) {
+      var n = W * H, i, x, y, hist = new Uint32Array(256); for (i = 0; i < n; i++) hist[g[i]]++;
+      function pct(p) { var c = 0, k = 0; for (; k < 256; k++) { c += hist[k]; if (c >= n * p) return k; } return 255; }
+      var none = { count: 0, sharp: 0, ok: false }, lo = pct(.02), hi = pct(.98); if (hi - lo < 22) return none;
+      var v = new Float32Array(n); for (i = 0; i < n; i++) v[i] = Math.max(0, Math.min(255, (g[i] - lo) * 255 / (hi - lo)));
+      var sum = new Float64Array((W + 1) * (H + 1)); for (y = 0; y < H; y++) for (x = 0, i = 0; x < W; x++) { i += v[y * W + x]; sum[(y + 1) * (W + 1) + x + 1] = sum[y * (W + 1) + x + 1] + i; }
+      function mean(a, b, c, d) { a = Math.max(0, a); b = Math.max(0, b); c = Math.min(W, c); d = Math.min(H, d); return (sum[d * (W + 1) + c] - sum[b * (W + 1) + c] - sum[d * (W + 1) + a] + sum[b * (W + 1) + a]) / ((c - a) * (d - b)); }
+      var best = none;
+      [.13, .2].forEach(function (rr) { [16, 30, 55].forEach(function (th) {
+        var r = Math.round(H * rr), on = new Uint8Array(n); for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (v[y * W + x] > mean(x - r, y - r, x + r + 1, y + r + 1) + th) on[y * W + x] = 1;
+        var seen = new Uint8Array(n), st = [], list = [];
+        for (i = 0; i < n; i++) if (on[i] && !seen[i]) {
+          var a = W, b = 0, c = H, d = 0, k = 0, tot = 0; st.push(i); seen[i] = 1;
+          while (st.length) { var p = st.pop(), px = p % W, py = (p - px) / W; k++; tot += v[p]; if (px < a) a = px; if (px > b) b = px; if (py < c) c = py; if (py > d) d = py;
+            for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) { var qx = px + dx, qy = py + dy, q = qy * W + qx; if (qx >= 0 && qx < W && qy >= 0 && qy < H && on[q] && !seen[q]) { seen[q] = 1; st.push(q); } } }
+          var w = b - a + 1, h = d - c + 1; if (h < H * .17 || h > H * .8 || w < h * .08 || w > h * 1.1 || k < h * 1.1 || k > w * h * .85 && w > h * .35 || a < 2 || b > W - 3 || c < 1 || d > H - 2) continue;
+          list.push({ x: (a + b) / 2, y: (c + d) / 2, h: h, w: w, a: a, b: b, c: c, d: d, v: tot / k });
+        }
+        list.forEach(function (s) { list.forEach(function (e) {
+          if (e.x - s.x < s.h * 1.5) return; var t = (e.y - s.y) / (e.x - s.x); if (Math.abs(t) > .2) return;
+          var row = list.filter(function (q) { return q.x >= s.x && q.x <= e.x && Math.abs(q.h - s.h) < s.h * .25 && Math.abs(q.y - s.y - t * (q.x - s.x)) < s.h * .16; }).sort(function (u, z) { return u.x - z.x; });
+          if (row.length < 4 || row.length <= best.count && best.ok) return;
+          // 間距要一致:滾輪數字是等距的,印刷的字母不是
+          var gaps = []; for (var j = 1; j < row.length; j++) gaps.push((row[j].x - row[j - 1].x) / s.h); var m = gaps.slice().sort(function (u, z) { return u - z; })[gaps.length >> 1];
+          if (m < .62 || m > 2.6) return; var even = gaps.filter(function (q) { return Math.abs(q - m) < m * .24; }).length; if (even < gaps.length - 1 || even < 3) return;
+          // 整排在同一塊深色底上,而且上下還有亮的面板或邊框
+          var A = row[0].a, B = row[row.length - 1].b, hh = s.h, inks = row.reduce(function (z, q) { return z + q.v; }, 0) / row.length, pit = 0; row.forEach(function (q, z) { if (z) { var p0 = row[z - 1]; pit += mean(p0.b + 1, Math.min(p0.c, q.c), Math.max(p0.b + 2, q.a), Math.max(p0.d, q.d) + 1); } }); pit /= row.length - 1;
+          var con = inks - pit; if (con < 20 || pit > 105) return;
+          // 清晰度:筆畫邊緣要陡(跟對比相比),糊掉就不算
+          var ed = []; for (y = Math.max(1, Math.round(Math.min(row[0].c, row[row.length - 1].c))); y < Math.min(H - 1, Math.max(row[0].d, row[row.length - 1].d)); y++) for (x = Math.max(1, A - 2); x < Math.min(W - 1, B + 2); x++) ed.push(Math.abs(v[y * W + x + 1] - v[y * W + x - 1]) / 2);
+          ed.sort(function (u, z) { return u - z; }); var sh = ed[Math.floor(ed.length * .95)] / con;
+          if (sh < .2 || sh > .8) return; // 太糊或是雜訊
+          if (row.length > best.count || sh > best.sharp) best = { count: row.length, sharp: sh, con: con, pit: pit, gap: m, h: hh / H, len: (B - A) / W, ok: true };
+        }); });
+      }); });
+      return best;
+    }
     // 全螢幕拍電表:只裁黃框裡的數字拿去辨識,整張另外存證
     ops.camera = async function (w) {
       if (document.getElementById('cam')) return { ok: false, closed: true };
       var c = document.createElement('div'); c.id = 'cam'; c.setAttribute('role', 'dialog');
-      c.innerHTML = '<video playsinline muted autoplay></video><div id="box"></div><p id="tip"></p><p id="msg" role="status"></p><div id="bar"><button id="no"></button><button id="shot" disabled></button><button id="light" aria-pressed="false"></button></div>';
+      c.innerHTML = '<video playsinline muted autoplay></video><div id="box"></div><p id="tip"></p><p id="msg" role="status"></p><div id="num" aria-live="assertive"></div><div id="bar"><button id="no"></button><button id="shot" disabled></button><button id="light" aria-pressed="false"></button></div>';
       document.body.appendChild(c);
       function q(id) { return c.querySelector(id); }
       q('#tip').textContent = w.tip; q('#msg').textContent = w.wait; q('#no').textContent = w.close; q('#shot').textContent = w.shot; q('#shot').setAttribute('aria-label', w.shot); q('#light').textContent = w.light;
@@ -94,14 +134,35 @@
               await track.applyConstraints({ advanced: [{ torch: !on }] }); on = !on; q('#light').setAttribute('aria-pressed', on);
             } catch (e) { q('#msg').textContent = w.dark; setTimeout(function () { q('#msg').textContent = ''; }, 3000); }
           };
-          q('#shot').onclick = function () {
-            // 畫面是 cover 滿版,把黃框換算回影片座標
-            var a = v.getBoundingClientRect(), b = q('#box').getBoundingClientRect(), k = Math.max(a.width / v.videoWidth, a.height / v.videoHeight);
-            var ox = (a.width - v.videoWidth * k) / 2, oy = (a.height - v.videoHeight * k) / 2;
-            function cut(x, y, cw, ch, max, quality) { var o = document.createElement('canvas'), r = Math.min(1, max / Math.max(cw, ch)); o.width = Math.round(cw * r); o.height = Math.round(ch * r); o.getContext('2d').drawImage(v, x, y, cw, ch, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', quality); }
-            var crop = cut((b.left - a.left - ox) / k, (b.top - a.top - oy) / k, b.width / k, b.height / k, 800, .9), full = cut(0, 0, v.videoWidth, v.videoHeight, 1000, .75);
-            end(); done({ ok: true, crop: crop, full: full });
-          };
+          // 畫面是 cover 滿版,把黃框換算回影片座標
+          function frame() {
+            var a = v.getBoundingClientRect(), b = q('#box').getBoundingClientRect(), k = Math.max(a.width / v.videoWidth, a.height / v.videoHeight), ox = (a.width - v.videoWidth * k) / 2, oy = (a.height - v.videoHeight * k) / 2;
+            return [(b.left - a.left - ox) / k, (b.top - a.top - oy) / k, b.width / k, b.height / k];
+          }
+          var small = document.createElement('canvas'), sx = small.getContext('2d', { willReadFrequently: true }); small.width = 320; small.height = 100;
+          function look() { // 看一眼框裡有沒有清楚的一排數字
+            var f = frame(), g = new Uint8Array(32000); sx.drawImage(v, f[0], f[1], f[2], f[3], 0, 0, 320, 100); var d = sx.getImageData(0, 0, 320, 100).data;
+            for (var i = 0; i < 32000; i++) g[i] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11; return digits(g, 320, 100);
+          }
+          function cut(x, y, cw, ch, max, quality) { var o = document.createElement('canvas'), r = Math.min(1, max / Math.max(cw, ch)); o.width = Math.round(cw * r); o.height = Math.round(ch * r); o.getContext('2d').drawImage(v, x, y, cw, ch, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', quality); }
+          var shooting = false;
+          function shoot() { // 連看幾張,留最清楚的那張,手抖也不怕
+            if (shooting || gone) return; shooting = true; clearInterval(timer); var best = null, n = 0;
+            (function next() {
+              if (gone) return; var s = look().sharp; if (!best || s > best.s) { var f = frame(); best = { s: s, crop: cut(f[0] - f[2] * .05, f[1] - f[3] * .15, f[2] * 1.1, f[3] * 1.45, 900, .9), full: cut(0, 0, v.videoWidth, v.videoHeight, 1000, .75) }; }
+              if (++n < 4) return setTimeout(next, 70); end(); done({ ok: true, crop: best.crop, full: best.full });
+            })();
+          }
+          q('#shot').onclick = shoot;
+          // 連續看到數字就變綠,倒數 3、2、1;中途跑掉就重來
+          var good = 0, lost = 0, since = 0, timer = setInterval(function () {
+            if (gone) return clearInterval(timer); if (!v.videoWidth || shooting) return;
+            var r = look(), ok = r.ok; if (ok) { good++; lost = 0; } else { lost++; if (lost > 2) { good = 0; since = 0; } }
+            if (good >= 3 && !since) since = Date.now();
+            c.className = since ? 'ok' : ''; q('#tip').textContent = since ? w.hold || w.tip : w.tip;
+            var left = since ? 3 - Math.floor((Date.now() - since) / 800) : 0; q('#num').textContent = since && left > 0 ? left : '';
+            if (since && left <= 0) { if (ok) shoot(); else if (lost > 1) { good = 0; since = 0; } }
+          }, 200);
         }).catch(function () { if (gone) return; end(); done({ ok: false }); });
       });
     };
