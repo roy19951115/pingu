@@ -28,26 +28,41 @@
   (function () {
     var KEY = 'pjFace', fresh = null;
     function saved() { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } }
+    // 租客(T)、屋主(O)各自的綁定,和管理員分開放
+    function faces() { try { return JSON.parse(localStorage.getItem('pjFaces')) || {}; } catch (e) { return {}; } }
     function out(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
     function into(s) { return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), function (c) { return c.charCodeAt(0); }); }
     function rand(n) { return crypto.getRandomValues(new Uint8Array(n)); }
     var ops = {
       hello: async function () {
         var can = !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-        return { can: can, saved: !!saved(), camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) };
+        return { can: can, saved: !!saved(), faces: { T: !!faces().T, O: !!faces().O }, share: true, camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) };
       },
-      register: async function () {
+      register: async function (w) {
+        var name = w && w.name ? '品居 ' + w.name : '品居管理員';
         var c = await navigator.credentials.create({ publicKey: {
-          challenge: rand(32), rp: { id: location.hostname, name: '品居' }, user: { id: rand(16), name: '品居管理員', displayName: '品居管理員' },
+          challenge: rand(32), rp: { id: location.hostname, name: '品居' }, user: { id: rand(16), name: name, displayName: name },
           pubKeyCredParams: [{ type: 'public-key', alg: -7 }], attestation: 'none', timeout: 60000,
           authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }
         } });
         fresh = { id: c.id, device: Array.from(rand(32), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('') };
         return { ok: true, x: { id: fresh.id, device: fresh.device, key: out(c.response.getPublicKey()) } };
       },
-      keep: async function () { localStorage.setItem(KEY, JSON.stringify(fresh)); return { ok: true }; }, // 後台登記成功才留下
-      login: async function (code) {
-        var s = saved();
+      keep: async function (who) {
+        if (who) { var m = faces(); m[who] = fresh; localStorage.setItem('pjFaces', JSON.stringify(m)); } else localStorage.setItem(KEY, JSON.stringify(fresh));
+        return { ok: true };
+      }, // 後台登記成功才留下
+      drop: async function (who) { var m = faces(); delete m[who]; localStorage.setItem('pjFaces', JSON.stringify(m)); return { ok: true }; },
+      // 把 Word 檔交給手機的分享選單(列印、存到檔案);電腦就直接下載
+      share: async function (f) {
+        var file = new File([Uint8Array.from(atob(f.data), function (c) { return c.charCodeAt(0); })], f.name, { type: f.type });
+        if (navigator.maxTouchPoints && navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file] }); } catch (e) { return { ok: false, closed: e.name === 'AbortError' }; }
+        } else { var a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = f.name; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000); }
+        return { ok: true };
+      },
+      login: async function (x) {
+        var who = x.who, code = who ? x.code : x, s = who ? faces()[who] : saved();
         var c = await navigator.credentials.get({ publicKey: {
           challenge: into(code), rpId: location.hostname, userVerification: 'required', timeout: 60000,
           allowCredentials: [{ type: 'public-key', id: into(s.id), transports: ['internal'] }]
