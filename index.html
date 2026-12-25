@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>品居</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -10,7 +10,17 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="品居">
 <meta name="theme-color" content="#24574a">
-<style>html,body{margin:0;height:100%;background:#24574a}iframe{border:0;width:100%;height:100%;background:#fff}</style>
+<style>html,body{margin:0;height:100%;background:#24574a}iframe{border:0;width:100%;height:100%;background:#fff}
+#cam{position:fixed;inset:0;z-index:9;background:#000;color:#fff;font:17px/1.5 system-ui,sans-serif;overflow:hidden}
+#cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#box{position:absolute;left:6%;right:6%;top:36%;aspect-ratio:3.2;border:3px solid #ffd23f;border-radius:12px;box-shadow:0 0 0 200vmax #0009}
+#cam p{position:absolute;left:16px;right:16px;margin:0;text-align:center;text-shadow:0 1px 4px #000}
+#tip{bottom:calc(64% + 16px);font-size:19px;font-weight:700}
+#msg{top:calc(36% + 34vw)}
+#bar{position:absolute;left:0;right:0;bottom:0;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:16px 16px calc(28px + env(safe-area-inset-bottom))}
+#bar button{font:inherit;min-height:52px;padding:8px 14px;border:2px solid #fff;border-radius:26px;background:#0008;color:#fff}
+#bar #shot{width:80px;height:80px;padding:0;border:6px solid #fff;border-radius:50%;background:#d9a441;font-size:0}
+#bar #shot:disabled{opacity:.4}#bar #light[aria-pressed=true]{background:#ffd23f;color:#000;border-color:#ffd23f}</style>
 </head>
 <body>
 <script>
@@ -24,7 +34,7 @@
     var ops = {
       hello: async function () {
         var can = !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-        return { can: can, saved: !!saved() };
+        return { can: can, saved: !!saved(), camera: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) };
       },
       register: async function () {
         var c = await navigator.credentials.create({ publicKey: {
@@ -44,6 +54,40 @@
         } });
         return { ok: true, x: { id: s.id, device: s.device, client: out(c.response.clientDataJSON), auth: out(c.response.authenticatorData), sig: out(c.response.signature) } };
       }
+    };
+    // 全螢幕拍電表:只裁黃框裡的數字拿去辨識,整張另外存證
+    ops.camera = async function (w) {
+      if (document.getElementById('cam')) return { ok: false, closed: true };
+      var c = document.createElement('div'); c.id = 'cam'; c.setAttribute('role', 'dialog');
+      c.innerHTML = '<video playsinline muted autoplay></video><div id="box"></div><p id="tip"></p><p id="msg" role="status"></p><div id="bar"><button id="no"></button><button id="shot" disabled></button><button id="light" aria-pressed="false"></button></div>';
+      document.body.appendChild(c);
+      function q(id) { return c.querySelector(id); }
+      q('#tip').textContent = w.tip; q('#msg').textContent = w.wait; q('#no').textContent = w.close; q('#shot').textContent = w.shot; q('#shot').setAttribute('aria-label', w.shot); q('#light').textContent = w.light;
+      var stream = null, v = q('video'), gone = false;
+      function end() { gone = true; if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); c.remove(); }
+      return new Promise(function (done) {
+        q('#no').onclick = function () { end(); done({ ok: false, closed: true }); };
+        navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } }).then(function (s) {
+          stream = s; if (gone) return end();
+          var track = s.getVideoTracks()[0], on = false;
+          v.srcObject = s; v.onloadeddata = function () { q('#msg').textContent = ''; q('#shot').disabled = false; }; v.play().catch(function () {});
+          q('#light').onclick = async function () {
+            var caps = track.getCapabilities ? track.getCapabilities() : {};
+            try {
+              if (!('torch' in caps)) throw 0;
+              await track.applyConstraints({ advanced: [{ torch: !on }] }); on = !on; q('#light').setAttribute('aria-pressed', on);
+            } catch (e) { q('#msg').textContent = w.dark; setTimeout(function () { q('#msg').textContent = ''; }, 3000); }
+          };
+          q('#shot').onclick = function () {
+            // 畫面是 cover 滿版,把黃框換算回影片座標
+            var a = v.getBoundingClientRect(), b = q('#box').getBoundingClientRect(), k = Math.max(a.width / v.videoWidth, a.height / v.videoHeight);
+            var ox = (a.width - v.videoWidth * k) / 2, oy = (a.height - v.videoHeight * k) / 2;
+            function cut(x, y, cw, ch, max, quality) { var o = document.createElement('canvas'), r = Math.min(1, max / Math.max(cw, ch)); o.width = Math.round(cw * r); o.height = Math.round(ch * r); o.getContext('2d').drawImage(v, x, y, cw, ch, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', quality); }
+            var crop = cut((b.left - a.left - ox) / k, (b.top - a.top - oy) / k, b.width / k, b.height / k, 800, .9), full = cut(0, 0, v.videoWidth, v.videoHeight, 1000, .75);
+            end(); done({ ok: true, crop: crop, full: full });
+          };
+        }).catch(function () { if (gone) return; end(); done({ ok: false }); });
+      });
     };
     window.addEventListener('message', function (e) {
       var m = e.data;
